@@ -155,13 +155,14 @@ ACityVoronoiGenerator::ACityVoronoiGenerator()
 	PCGComponent->SetIsPartitioned(true); // parks/parking go into World Partition grid cells that stream in and out
 
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> RoadFinder(TEXT("/Game/Birkans_Folder/Art/StaticMesh/StraightRoad.StraightRoad"));
-	static ConstructorHelpers::FObjectFinder<UStaticMesh> PlateFinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
-	static ConstructorHelpers::FObjectFinder<UStaticMesh> RoofFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
-	static ConstructorHelpers::FObjectFinder<UStaticMesh> GroundFinder(TEXT("/Engine/BasicShapes/Plane.Plane"));
-	GroundMesh = GroundFinder.Object;
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> PlateFinder(TEXT("/Game/Cinematics/Meshes/SM_CityDisc.SM_CityDisc")); // Nanite copies of the engine shapes: thousands of roofs/sidewalks are cheap only as Nanite
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> RoofFinder(TEXT("/Game/Cinematics/Meshes/SM_CityBox.SM_CityBox"));
+	GroundMesh = PlateFinder.Object; // round island (cylinder)
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> GroundMatFinder(TEXT("/Game/Cinematics/Materials/M_City_Ground_Bombed.M_City_Ground_Bombed"));
+	GroundMaterial = GroundMatFinder.Object;
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> TreeFinder(TEXT("/Game/Downtown_West/Assets/foliage/tree_oak_a/sm_tree_oak_a.sm_tree_oak_a"));
 	TreeMesh = TreeFinder.Object;
-	static ConstructorHelpers::FObjectFinder<UMaterialInterface> SidewalkFinder(TEXT("/Game/Downtown_West/Materials/Ground_Shared/MI_Bricks_Ground_A_WS.MI_Bricks_Ground_A_WS"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> SidewalkFinder(TEXT("/Game/Cinematics/Materials/MI_City_Sidewalk_Dry.MI_City_Sidewalk_Dry"));
 	SidewalkMaterial = SidewalkFinder.Object;
 	RoadMesh = RoadFinder.Object;
 	IntersectionMesh = PlateFinder.Object;
@@ -279,6 +280,7 @@ void ACityVoronoiGenerator::GenerateCity()
 
 	ClearCity();
 	Modify();
+	CityExtent = 0.0;
 
 	FRandomStream Rand(Seed);
 	const FVector2d Half(CitySize.X * 0.5, CitySize.Y * 0.5);
@@ -741,19 +743,28 @@ void ACityVoronoiGenerator::GenerateCity()
 		}
 	}
 
+	// Island ground sized to the city, top at z = 0 (the sea is a Water plugin Ocean body placed in the level, below z = 0).
+	auto AddSurface = [this](UStaticMesh* Mesh, UMaterialInterface* Material, double Width, double Thickness, double TopZ)
+	{
+		const FBoxSphereBounds Bounds = Mesh->GetBounds();
+		const double MeshWidth = FMath::Max(1.0, Bounds.BoxExtent.X * 2.0);
+		const double MeshHeight = Bounds.BoxExtent.Z * 2.0;
+		const double ScaleZ = MeshHeight > 1.0 ? Thickness / MeshHeight : 1.0;
+		UStaticMeshComponent* Surface = AddGenerated<UStaticMeshComponent>();
+		Surface->SetMobility(EComponentMobility::Static);
+		Surface->SetStaticMesh(Mesh);
+		Surface->SetCastShadow(false);
+		Surface->SetRelativeScale3D(FVector(Width / MeshWidth, Width / MeshWidth, ScaleZ));
+		Surface->SetRelativeLocation(FVector(0.0, 0.0, TopZ - (Bounds.Origin.Z + Bounds.BoxExtent.Z) * ScaleZ));
+		if (Material)
+		{
+			Surface->SetMaterial(0, Material);
+		}
+		Surface->RegisterComponent();
+	};
 	if (GroundMesh)
 	{
-		const FVector Extent = GroundMesh->GetBounds().BoxExtent;
-		UStaticMeshComponent* Ground = AddGenerated<UStaticMeshComponent>();
-		Ground->SetMobility(EComponentMobility::Static);
-		Ground->SetStaticMesh(GroundMesh);
-		Ground->SetCastShadow(false); // flat ground never shadows anything
-		Ground->SetRelativeScale3D(FVector(CitySize.X / FMath::Max(1.0, Extent.X * 2.0), CitySize.Y / FMath::Max(1.0, Extent.Y * 2.0), 1.0));
-		if (GroundMaterial)
-		{
-			Ground->SetMaterial(0, GroundMaterial);
-		}
-		Ground->RegisterComponent();
+		AddSurface(GroundMesh, GroundMaterial, 2.0 * (CityExtent > 0.0 ? CityExtent : CityRadius) * IslandScale, 400.0, 0.0);
 	}
 
 	UE_LOG(LogTemp, Log, TEXT("CityVoronoiGenerator: %d intersections, %d streets, %d blocks."), Nodes.Num(), Edges.Num(), NumBlocks);
@@ -766,6 +777,7 @@ void ACityVoronoiGenerator::GenerateCity()
 
 void ACityVoronoiGenerator::AddRoad(const FVector& Start, const FVector& End)
 {
+	CityExtent = FMath::Max3(CityExtent, Start.Size2D() + RoadWidth, End.Size2D() + RoadWidth);
 	if (!RoadMesh)
 	{
 		return;
@@ -808,6 +820,7 @@ void ACityVoronoiGenerator::AddBlock(const TArray<FVector2d>& Polygon, FName Typ
 	Outline->ClearSplinePoints(false);
 	for (const FVector2d& P : Polygon)
 	{
+		CityExtent = FMath::Max(CityExtent, P.Size());
 		Outline->AddSplinePoint(FVector(P.X, P.Y, 0.0), ESplineCoordinateSpace::Local, false);
 	}
 	for (int32 i = 0; i < Polygon.Num(); ++i)
@@ -948,33 +961,53 @@ void ACityVoronoiGenerator::AddBuildings(const TArray<FVector2d>& Block, FRandom
 			UMin = FMath::Min(UMin, (P - C).Dot(U)); UMax = FMath::Max(UMax, (P - C).Dot(U));
 			VMin = FMath::Min(VMin, (P - C).Dot(V)); VMax = FMath::Max(VMax, (P - C).Dot(V));
 		}
-		const FVector2d Mid = C + U * ((UMin + UMax) * 0.5) + V * ((VMin + VMax) * 0.5);
-		double HalfU = (UMax - UMin) * 0.5;
-		double HalfV = (VMax - VMin) * 0.5;
-		double Scale = 1.0;
-		for (; Scale > 0.3; Scale -= 0.05)
+		// Try a few centres and proportions and keep the biggest rectangle that fits, so slanted or triangular lots still fill up.
+		const FVector2d BoxMid = C + U * ((UMin + UMax) * 0.5) + V * ((VMin + VMax) * 0.5);
+		const double BoxHalfU = (UMax - UMin) * 0.5;
+		const double BoxHalfV = (VMax - VMin) * 0.5;
+		auto Fits = [&Lot, &U, &V](const FVector2d& M, double HU, double HV)
 		{
-			const double HU = HalfU * Scale, HV = HalfV * Scale;
-			if (InsideConvex(Lot, Mid + U * HU + V * HV) && InsideConvex(Lot, Mid - U * HU + V * HV) &&
-				InsideConvex(Lot, Mid + U * HU - V * HV) && InsideConvex(Lot, Mid - U * HU - V * HV))
+			return InsideConvex(Lot, M + U * HU + V * HV) && InsideConvex(Lot, M - U * HU + V * HV) &&
+				InsideConvex(Lot, M + U * HU - V * HV) && InsideConvex(Lot, M - U * HU - V * HV);
+		};
+		FVector2d Mid = BoxMid;
+		double HalfU = 0.0, HalfV = 0.0;
+		for (const FVector2d& Center : { BoxMid, C })
+		{
+			for (const double AspectU : { 1.0, 0.8, 0.6 })
 			{
-				break;
+				for (const double AspectV : { 1.0, 0.8, 0.6 })
+				{
+					for (double Scale = 1.0; Scale > 0.3; Scale -= 0.05)
+					{
+						const double HU = BoxHalfU * AspectU * Scale, HV = BoxHalfV * AspectV * Scale;
+						if (Fits(Center, HU, HV))
+						{
+							if (HU * HV > HalfU * HalfV)
+							{
+								Mid = Center; HalfU = HU; HalfV = HV;
+							}
+							break;
+						}
+					}
+				}
 			}
 		}
 		const double Gap = Rand.FRandRange(LotGap.X, FMath::Max(LotGap.X, LotGap.Y));
-		HalfU = HalfU * Scale - Gap * 0.5;
-		HalfV = HalfV * Scale - Gap * 0.5;
+		HalfU -= Gap * 0.5;
+		HalfV -= Gap * 0.5;
 
 		// Some lots stay open: a small green patch with a few trees.
 		if (Rand.FRand() < GreenLotChance)
 		{
 			if (TreeMesh)
 			{
-				const int32 NumTrees = Rand.RandRange(2, 5);
+				// About one tree per 80 m2, so the patch reads as a small park rather than a few saplings.
+				const int32 NumTrees = FMath::Clamp(FMath::RoundToInt(HalfU * HalfV * 4.0 / 800000.0), 3, 14);
 				for (int32 i = 0; i < NumTrees; ++i)
 				{
 					const FVector2d P = Mid + U * Rand.FRandRange(-HalfU, HalfU) * 0.8 + V * Rand.FRandRange(-HalfV, HalfV) * 0.8;
-					const float TreeScale = Rand.FRandRange(2.5f, 3.5f);
+					const float TreeScale = Rand.FRandRange(4.5f, 6.5f); // the oak mesh is ~2 m tall
 					AddInstance(TreeMesh, FTransform(FRotator(0.0, Rand.FRandRange(0.0f, 360.0f), 0.0), To3D(P, 0.0), FVector(TreeScale)));
 				}
 			}

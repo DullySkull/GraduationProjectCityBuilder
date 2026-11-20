@@ -168,6 +168,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "City|Roads")
 	TObjectPtr<UMaterialInterface> GroundMaterial;
 
+	/** The ground is a round island this much bigger than the furthest road or block (1 = right at the edge). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "City|Surroundings", meta = (ClampMin = "0.5", ClampMax = "2"))
+	float IslandScale = 1.03f;
+
 	/** Sidewalk width between the road edge and the block content. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "City|Roads", meta = (ClampMin = "0"))
 	float BlockMargin = 450.0f;
@@ -241,7 +245,7 @@ public:
 
 	/** Blocks are split into lots no larger than a random size in this range (cm). Smaller = more, narrower buildings. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "City|Buildings")
-	FVector2D LotSize = FVector2D(3000.0, 6000.0);
+	FVector2D LotSize = FVector2D(2500.0, 4500.0);
 
 	/** Random gap between neighbouring buildings (cm). 0 = buildings touch, like a dense downtown. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "City|Buildings")
@@ -310,4 +314,7 @@ private:
 
 	/** Sidewalk strips get their own component so they can share the cube mesh with roofs but use their own material. */
 	TObjectPtr<UHierarchicalInstancedStaticMeshComponent> SidewalkStrips;
+
+	/** Furthest road/block point from the centre in the last generation; sizes the island. */
+	double CityExtent = 0.0;
 };

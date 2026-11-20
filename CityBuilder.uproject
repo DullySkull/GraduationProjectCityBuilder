@@ -58,6 +58,21 @@
 			"Enabled": true
 		},
 		{
+			"Name": "MovieRenderPipeline",
+			"Enabled": true
+		},
+		{
+			"Name": "AppleProResMedia",
+			"Enabled": true,
+			"SupportedTargetPlatforms": [
+				"Win64"
+			]
+		},
+		{
+			"Name": "HardwareEncoders",
+			"Enabled": true
+		},
+		{
 			"Name": "GameplayBehaviorSmartObjects",
 			"Enabled": true
 		},
@@ -75,6 +90,10 @@
 			"TargetAllowList": [
 				"Editor"
 			]
+		},
+		{
+			"Name": "Water",
+			"Enabled": true
 		},
 		{
 			"Name": "PCGExElementsZoneGraph",
